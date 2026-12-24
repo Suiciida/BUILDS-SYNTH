@@ -1,9 +1,10 @@
 -- Instalador de Aetherys para Command Computer e Wireless Pocket Computer.
-local ref = "469006e961027361bca15bfc6351ce933eae3d63"
+local ref = "e59d26120e394bb155dd8391ae40101aa4d58548"
 local sourceURL = "https://raw.githubusercontent.com/Suiciida/BUILDS-SYNTH/" .. ref .. "/"
 local package, launch
 if commands then
     package = {
+        {"aethrys_effects.lua", "^%-%- Catalogo de efeitos"},
         {"aethrys_encounter.lua", "^%-%- Encounter tools for Aetherys"},
         {"aethrys.lua", "^%-%- [Aa][Ee][Tt][Hh][Rr][Yy][Ss] |"},
     }
