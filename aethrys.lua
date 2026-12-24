@@ -4,6 +4,7 @@
 -- aethrys limpar  [AETHRYS]
 
 if not commands then error("Use um Command Computer.", 0) end
+local encounter = dofile("/aethrys_encounter.lua")
 
 local profilePath = "/aethrys.cfg"
 local backupPath = profilePath .. ".bak"
@@ -55,6 +56,7 @@ local function loadProfile()
         end
     end
     if type(data.maxPower) ~= "boolean" then data.maxPower = true end
+    encounter.prepare(data)
     return data
 end
 
@@ -93,7 +95,8 @@ local function attributes(profile)
     return stats
 end
 
-local function session(mode, bossName, finisherName, profile, hud)
+local function session(mode, bossName, finisherName, profile, hud, control)
+    if control and control.stop then return "Combate cancelado." end
     if not validNick(bossName) then error("Informe o nick de Aethrys.", 0) end
     if mode == "iniciar" and (not validNick(finisherName) or bossName:lower() == finisherName:lower()) then
         error("Configure dois nicks diferentes.", 0)
@@ -104,6 +107,7 @@ local function session(mode, bossName, finisherName, profile, hud)
     end
     local stats = attributes(profile)
     local boss = "@a[name=" .. bossName .. ",limit=1]"
+    local arena = encounter.runtime(profile, bossName)
     local prefix = "ae" .. os.getComputerID()
     local totems, ritual = prefix .. "t", prefix .. "f"
     local modifier = "16f72e4b-14db-4b0d-ae44-17d888d963a2"
@@ -148,21 +152,23 @@ local function session(mode, bossName, finisherName, profile, hud)
     end
 
     if mode == "limpar" then
+        encounter.cleanup()
         cleanup(true)
         announce("Selo e buffs removidos.")
         return report
     end
 
     local finisher = "@a[name=" .. finisherName .. ",limit=1]"
-    local nearby = "@a[name=" .. finisherName .. ",distance=.." .. profile.radius .. ",gamemode=!creative,gamemode=!spectator,limit=1"
+    local combatModes = (profile.creativeTest and "" or ",gamemode=!creative") .. ",gamemode=!spectator"
+    local nearby = "@a[name=" .. finisherName .. ",distance=.." .. profile.radius .. combatModes .. ",limit=1"
     local eligible = nearby .. "]"
     local requested = nearby .. ",scores={" .. ritual .. "=1..}]"
-    local stopRequested = false
-    local activeBoss = "@a[name=" .. bossName .. ",gamemode=!creative,gamemode=!spectator,limit=1]"
+    local stopRequested, testRequested = false, false
+    local activeBoss = "@a[name=" .. bossName .. combatModes .. ",limit=1]"
     local trigger = "/trigger " .. ritual
     local function battle()
         if not run("execute if entity " .. activeBoss) then
-            error("Aethrys deve estar em Sobrevivencia ou Aventura.", 0)
+            error("Ative Teste no Criativo em Arena do Fim para usar esse modo.", 0)
         end
         if not run("execute if entity " .. finisher) then
             error("O finalizador precisa estar online ao iniciar.", 0)
@@ -177,6 +183,7 @@ local function session(mode, bossName, finisherName, profile, hud)
             requireCommand("scoreboard objectives add " .. objective[1] .. " " .. objective[2])
             created[#created + 1] = objective[1]
         end
+        arena.start()
         requireCommand("scoreboard players set " .. boss .. " " .. totems .. " 0")
         requireCommand("item replace entity " .. boss .. " weapon.offhand with " .. totem .. seal)
         equipped = true
@@ -190,16 +197,18 @@ local function session(mode, bossName, finisherName, profile, hud)
             print("Aethrys ativo. Q encerra a luta.")
             print("Execucao: " .. finisherName .. " | " .. trigger)
         end
-        local maxHp
-        if hud then
-            local _, _, value = run("attribute " .. boss .. " minecraft:generic.max_health get 100")
-            if type(value) == "number" and value > 0 then maxHp = value end
-        end
+        local maxHp, nextMaxCheck = nil, 0
         tell(boss, "Selo do Fim ativo. Mantenha o totem na mao secundaria.", "light_purple")
 
         local phase = false
         local nextManaRefill = 0
-        while not stopRequested and run("execute if entity " .. activeBoss) do
+        while not stopRequested and not (control and control.stop) and run("execute if entity " .. activeBoss) do
+            local now = os.clock()
+            if now >= nextMaxCheck then
+                local _, _, value = run("attribute " .. boss .. " minecraft:generic.max_health get 100")
+                if type(value) == "number" and value > 0 then maxHp = value end
+                nextMaxCheck = now + 1
+            end
             local _, _, hp = run("data get entity " .. boss .. " Health 100")
             if type(hp) ~= "number" then error("Falha ao consultar a vida de Aethrys.", 0) end
             if hp <= 0 then
@@ -220,10 +229,22 @@ local function session(mode, bossName, finisherName, profile, hud)
                 run("effect give " .. boss .. " irons_spellbooks:instant_mana 1 19 true")
                 nextManaRefill = os.clock() + 1
             end
-            if hud then
-                maxHp = math.max(maxHp or hp, hp)
-                hud(hp, maxHp, phase, trigger)
+            maxHp = math.max(maxHp or hp, hp)
+            arena.tick(hp, maxHp, phase)
+            if testRequested or (control and control.test) then
+                testRequested = false
+                if control then control.test = false end
+                arena.testHit(hp, maxHp)
             end
+            if control then
+                control.status = ("%s | %.1f/%.1f coracoes"):format(
+                    phase and "Selo aberto" or "Combate ativo", hp / 200, maxHp / 200)
+                if control.cast then
+                    control.cast = false
+                    control.status = encounter.castFirst(profile)
+                end
+            end
+            if hud then hud(hp, maxHp, phase, trigger) end
             if phase then
                 -- Renovacao curta para a protecao expirar sozinha se o computador parar.
                 run("effect give " .. boss .. " minecraft:resistance 2 4 true")
@@ -248,7 +269,7 @@ local function session(mode, bossName, finisherName, profile, hud)
             end
             sleep(0.05)
         end
-        if stopRequested then
+        if stopRequested or (control and control.stop) then
             announce("Combate encerrado pelo painel.")
         else
             announce("Combate encerrado: Aethrys saiu ou mudou de modo.")
@@ -259,8 +280,10 @@ local function session(mode, bossName, finisherName, profile, hud)
         while true do
             local _, key = os.pullEvent("char")
             if key:lower() == "q" then stopRequested = true end
+            if key:lower() == "t" and profile.creativeTest then testRequested = true end
         end
     end)
+    arena.cleanup()
     cleanup(false)
     if not ok and tostring(reason) ~= "Terminated" then error(reason, 0) end
     if not run("execute if entity " .. boss) then
@@ -276,9 +299,9 @@ local C = {
     wine = colors.red, violet = colors.purple,
 }
 local palette = {
-    [C.bg] = 0x100A16, [C.panel] = 0x21172C, [C.rose] = 0xDB76B7,
-    [C.pale] = 0xFFCCEB, [C.dim] = 0xBAA7C4, [C.white] = 0xFFF5FC,
-    [C.wine] = 0x642541, [C.violet] = 0x5A397A,
+    [C.bg] = 0x0D0917, [C.panel] = 0x211633, [C.rose] = 0xB992FF,
+    [C.pale] = 0xE8D8FF, [C.dim] = 0xB7A6D0, [C.white] = 0xFFF8EE,
+    [C.wine] = 0x392359, [C.violet] = 0x634195,
 }
 local colour = term.isColor()
 local width, height
@@ -299,7 +322,8 @@ local function frame(title, controls)
     term.setBackgroundColor(C.bg)
     term.setTextColor(C.white)
     term.clear()
-    paint(1, 1, "  A E T H R Y S", C.pale, C.wine)
+    paint(1, 1, "  A E T H E R Y S", C.pale, C.wine)
+    if width >= 40 then paint(width - 13, 1, "REGENTE DO FIM", C.white, C.wine, 14) end
     paint(2, 3, title, C.rose, C.bg)
     paint(1, 4, string.rep("-", width), C.violet, C.bg)
     paint(1, height, " " .. controls, C.dim, C.panel)
@@ -350,6 +374,7 @@ local function selectRow(title, rows, selected, sidebar)
             local y = 6 + index - top
             local fg, bg = active and C.white or C.dim, active and C.violet or C.panel
             local value = row.value and tostring(row.value)
+            if value and #value > listWidth - 12 then value = value:sub(1, math.max(1, listWidth - 15)) .. "..." end
             local room = value and listWidth - #value - 4 or listWidth - 3
             paint(2, y, (active and " > " or "   ") .. row.label:sub(1, math.max(0, room)), fg, bg, listWidth)
             if value then paint(2 + listWidth - #value - 1, y, value, fg, bg, #value) end
@@ -374,13 +399,13 @@ local function selectRow(title, rows, selected, sidebar)
     end
 end
 
-local function inputField(title, label, description, current)
+local function inputField(title, label, description, current, mask)
     frame(title, "ENTER SALVAR   CAMPO VAZIO VOLTA")
     paint(3, 6, label, C.pale, C.bg, width - 4)
     paragraph(3, 8, width - 4, description, C.dim, C.bg, height - 5)
     paint(3, height - 3, "> ", C.white, C.violet, width - 4)
     term.setCursorPos(5, height - 3)
-    return read(nil, nil, nil, current)
+    return read(mask, nil, nil, current)
 end
 
 local function editNames(profile)
@@ -441,7 +466,8 @@ local function combatHUD(profile)
         local state = table.concat({hp, maxHp, phase and 1 or 0, w, h}, "/")
         if last == state then return end
         last = state
-        frame(phase and "SELO DO FIM ABERTO" or "COMBATE ATIVO", "Q ENCERRAR COMBATE")
+        frame(phase and "SELO DO FIM ABERTO" or "COMBATE ATIVO",
+            profile.creativeTest and "T GOLPE DE TESTE   Q ENCERRAR" or "Q ENCERRAR COMBATE")
         local size = width - 4
         local bar = math.max(1, math.min(size, math.floor((hp / maxHp) * size + 0.5)))
         paint(3, 6, ("VIDA   %.1f / %.1f coracoes"):format(hp / 200, maxHp / 200), C.pale, C.bg, size)
@@ -459,6 +485,7 @@ local function combatHUD(profile)
 end
 
 local function menu(profile)
+    local ui = {pick = selectRow, input = inputField, notice = notice, save = saveProfile, frame = frame}
     local routes = {
         {label = "Jogadores", detail = "Escolha a conta de Aethrys e quem pode finalizar a luta.",
             action = function() editNames(profile) end},
@@ -473,6 +500,21 @@ local function menu(profile)
                 frame("PREPARANDO COMBATE", "Q ENCERRAR COMBATE")
                 local ok, result = pcall(session, "iniciar", profile.boss, profile.finisher, profile, combatHUD(profile))
                 notice(ok and "COMBATE ENCERRADO" or "COMBATE INDISPONIVEL", result or "Buffs encerrados.")
+            end},
+        {label = "Arena do Fim", detail = "Barra do Regente e teste do combate no Criativo.",
+            action = function() encounter.arenaMenu(profile, ui) end},
+        {label = "Efeitos", detail = "Efeitos vanilla e modded, com nivel e duracao.",
+            action = function() encounter.effectsMenu(profile, ui) end},
+        {label = "Arsenal", detail = "Crie a arma do Regente, encantamentos e efeitos de acerto.",
+            action = function() encounter.weaponMenu(profile, ui) end},
+        {label = "Magias Ender", detail = "Prepare feiticos da escola Ender e entregue pergaminhos.",
+            action = function() encounter.spellMenu(profile, ui) end},
+        {label = "Ponte Pocket", detail = "Controle o combate de um Pocket com modem sem fio.",
+            action = function()
+                encounter.pocketMenu(profile, ui, function(control)
+                    frame("PREPARANDO COMBATE", "Q ENCERRAR PONTE")
+                    return session("iniciar", profile.boss, profile.finisher, profile, combatHUD(profile), control)
+                end)
             end},
         {label = "Potencia", detail = "Alterne entre os tetos do jogo e os valores salvos no perfil manual.",
             action = function()
