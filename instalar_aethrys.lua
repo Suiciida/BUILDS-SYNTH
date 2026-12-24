@@ -89,10 +89,14 @@ local function attributes(profile)
     return stats
 end
 
-local function session(mode, bossName, finisherName, profile)
+local function session(mode, bossName, finisherName, profile, hud)
     if not validNick(bossName) then error("Informe o nick de Aethrys.", 0) end
     if mode == "iniciar" and (not validNick(finisherName) or bossName:lower() == finisherName:lower()) then
         error("Configure dois nicks diferentes.", 0)
+    end
+    local report
+    local function announce(message)
+        if hud then report = message else print(message) end
     end
     local stats = attributes(profile)
     local boss = "@a[name=" .. bossName .. ",limit=1]"
@@ -141,8 +145,8 @@ local function session(mode, bossName, finisherName, profile)
 
     if mode == "limpar" then
         cleanup(true)
-        print("Selo e buffs removidos.")
-        return
+        announce("Selo e buffs removidos.")
+        return report
     end
 
     local finisher = "@a[name=" .. finisherName .. ",limit=1]"
@@ -181,8 +185,15 @@ local function session(mode, bossName, finisherName, profile)
             applied[#applied + 1] = stat
         end
         requireCommand("effect give " .. boss .. " minecraft:instant_health 1 7 true")
-        print("Aethrys ativo. Q encerra a luta.")
-        print("Execucao: " .. finisherName .. " | " .. trigger)
+        if not hud then
+            print("Aethrys ativo. Q encerra a luta.")
+            print("Execucao: " .. finisherName .. " | " .. trigger)
+        end
+        local maxHp
+        if hud then
+            local _, _, value = run("attribute " .. boss .. " minecraft:generic.max_health get 100")
+            if type(value) == "number" and value > 0 then maxHp = value end
+        end
         tell(boss, "Selo do Fim ativo. Mantenha o totem na mao secundaria.", "light_purple")
 
         local phase = false
@@ -190,7 +201,7 @@ local function session(mode, bossName, finisherName, profile)
             local _, _, hp = run("data get entity " .. boss .. " Health 100")
             if type(hp) ~= "number" then error("Falha ao consultar a vida de Aethrys.", 0) end
             if hp <= 0 then
-                print("Aethrys morreu antes da execucao do selo.")
+                announce("Aethrys morreu antes da execucao do selo.")
                 return
             end
             if not phase and (hp <= profile.threshold * 200
@@ -203,11 +214,15 @@ local function session(mode, bossName, finisherName, profile)
                     textutils.serializeJSON({text = "O Selo do Fim se abriu. Apenas " .. finisherName .. " pode concluir o ritual.", color = "light_purple"}))
                 tell(finisher, "Ate " .. profile.radius .. " blocos de Aethrys, use " .. trigger, "gold")
             end
+            if hud then
+                maxHp = math.max(maxHp or (10 + profile.health) * 200, hp)
+                hud(hp, maxHp, phase, trigger)
+            end
             if phase then
                 -- Renovacao curta para a protecao expirar sozinha se o computador parar.
                 run("effect give " .. boss .. " minecraft:resistance 2 4 true")
                 if run("execute at " .. boss .. " if entity " .. requested .. " run kill " .. boss) then
-                    print("Selo do Fim concluido por " .. finisherName .. ".")
+                    announce("Selo do Fim concluido por " .. finisherName .. ".")
                     return
                 end
                 run("execute at " .. boss .. " unless entity " .. eligible .. " if score " .. finisherName ..
@@ -216,11 +231,11 @@ local function session(mode, bossName, finisherName, profile)
             end
             if not run("execute if data entity " .. boss .. " " .. sealed) then
                 if run("execute if data entity " .. boss .. " " .. offhand) then
-                    print("Combate encerrado: a mao secundaria foi ocupada.")
+                    announce("Combate encerrado: a mao secundaria foi ocupada.")
                     return
                 end
                 if not phase then
-                    print("Combate encerrado: o totem saiu da mao secundaria.")
+                    announce("Combate encerrado: o totem saiu da mao secundaria.")
                     return
                 end
                 run("item replace entity " .. boss .. " weapon.offhand with " .. totem .. seal)
@@ -228,9 +243,9 @@ local function session(mode, bossName, finisherName, profile)
             sleep(0.05)
         end
         if stopRequested then
-            print("Combate encerrado pelo painel.")
+            announce("Combate encerrado pelo painel.")
         else
-            print("Combate encerrado: Aethrys saiu ou mudou de modo.")
+            announce("Combate encerrado: Aethrys saiu ou mudou de modo.")
         end
     end
 
@@ -243,110 +258,260 @@ local function session(mode, bossName, finisherName, profile)
     cleanup(false)
     if not ok and tostring(reason) ~= "Terminated" then error(reason, 0) end
     if not run("execute if entity " .. boss) then
-        print("Quando Aethrys voltar, use a opcao Remover buffs.")
+        announce("Aethrys saiu. Remova os buffs quando ele voltar.")
+    end
+    return report
+end
+
+-- Interface do terminal. A mesma paleta serve para o painel e para o combate.
+local C = {
+    bg = colors.black, panel = colors.gray, rose = colors.magenta,
+    pale = colors.pink, dim = colors.lightGray, white = colors.white,
+    wine = colors.red, violet = colors.purple,
+}
+local palette = {
+    [C.bg] = 0x100A16, [C.panel] = 0x21172C, [C.rose] = 0xDB76B7,
+    [C.pale] = 0xFFCCEB, [C.dim] = 0xBAA7C4, [C.white] = 0xFFF5FC,
+    [C.wine] = 0x642541, [C.violet] = 0x5A397A,
+}
+local colour = term.isColor()
+local width, height
+
+local function paint(x, y, value, fg, bg, size)
+    if y < 1 or y > height or x > width then return end
+    local available = math.min(size or width, width - x + 1)
+    if available < 1 then return end
+    value = tostring(value):sub(1, available)
+    term.setCursorPos(x, y)
+    term.setTextColor(colour and fg or (bg == C.violet and colors.black or colors.white))
+    term.setBackgroundColor(colour and bg or (bg == C.violet and colors.white or colors.black))
+    term.write(value .. string.rep(" ", available - #value))
+end
+
+local function frame(title, controls)
+    width, height = term.getSize()
+    term.setBackgroundColor(C.bg)
+    term.setTextColor(C.white)
+    term.clear()
+    paint(1, 1, "  A E T H R Y S", C.pale, C.wine)
+    paint(2, 3, title, C.rose, C.bg)
+    paint(1, 4, string.rep("-", width), C.violet, C.bg)
+    paint(1, height, " " .. controls, C.dim, C.panel)
+end
+
+local function paragraph(x, y, size, value, fg, bg, last)
+    for line in tostring(value):gmatch("[^\n]+") do
+        local row = ""
+        for word in line:gmatch("%S+") do
+            if #row > 0 and #row + #word + 1 > size then
+                if y > last then return end
+                paint(x, y, row, fg, bg, size)
+                y, row = y + 1, ""
+            end
+            while #word > size do
+                if y > last then return end
+                paint(x, y, word:sub(1, size), fg, bg, size)
+                y, word = y + 1, word:sub(size + 1)
+            end
+            row = row == "" and word or row .. " " .. word
+        end
+        if y > last then return end
+        paint(x, y, row, fg, bg, size)
+        y = y + 1
     end
 end
 
-local function heading(title)
-    term.clear()
-    term.setCursorPos(1, 1)
-    if term.isColor() then term.setTextColor(colors.magenta) end
-    print("A E T H R Y S")
-    if term.isColor() then term.setTextColor(colors.white) end
-    print(title)
-    print("")
+local function notice(title, message)
+    while true do
+        frame(title, "ENTER VOLTAR")
+        paragraph(3, 6, width - 4, message, C.white, C.bg, height - 2)
+        local event, code = os.pullEvent()
+        if event == "key" and (code == keys.enter or code == keys.escape or code == keys.q) then return end
+    end
 end
 
-local function pause()
-    print("")
-    print("Enter para voltar.")
-    read()
+local function selectRow(title, rows, selected, sidebar)
+    while true do
+        frame(title, "^/v NAVEGAR   ENTER ABRIR   ESC VOLTAR")
+        local cap = math.max(1, height - 6)
+        local top = math.max(1, selected - cap + 1)
+        local split = sidebar and width >= 44
+        local listWidth = split and math.floor(width * 0.47) or width - 4
+        local last = math.min(#rows, top + cap - 1)
+        for index = top, last do
+            local row = rows[index]
+            local active = index == selected
+            local y = 6 + index - top
+            local fg, bg = active and C.white or C.dim, active and C.violet or C.panel
+            local value = row.value and tostring(row.value)
+            local room = value and listWidth - #value - 4 or listWidth - 3
+            paint(2, y, (active and " > " or "   ") .. row.label:sub(1, math.max(0, room)), fg, bg, listWidth)
+            if value then paint(2 + listWidth - #value - 1, y, value, fg, bg, #value) end
+        end
+        if split then sidebar(listWidth + 4, width - listWidth - 5, selected) end
+        if last < #rows or top > 1 then
+            paint(2, height - 1, ("%d/%d"):format(selected, #rows), C.dim, C.bg)
+        end
+
+        local event, a, b, c = os.pullEvent()
+        if event == "key" then
+            if a == keys.up or a == keys.w then selected = (selected - 2) % #rows + 1
+            elseif a == keys.down or a == keys.s then selected = selected % #rows + 1
+            elseif a == keys.enter or a == keys.numPadEnter or a == keys.right then return selected
+            elseif a == keys.escape or a == keys.q or a == keys.left then return nil end
+        elseif event == "mouse_click" and a == 1 and b >= 2 and b < 2 + listWidth then
+            local clicked = top + c - 6
+            if clicked >= top and clicked <= last then return clicked end
+        elseif event == "mouse_scroll" then
+            selected = math.max(1, math.min(#rows, selected + a))
+        end
+    end
+end
+
+local function inputField(title, label, description, current)
+    frame(title, "ENTER SALVAR   CAMPO VAZIO VOLTA")
+    paint(3, 6, label, C.pale, C.bg, width - 4)
+    paragraph(3, 8, width - 4, description, C.dim, C.bg, height - 5)
+    paint(3, height - 3, "> ", C.white, C.violet, width - 4)
+    term.setCursorPos(5, height - 3)
+    return read(nil, nil, nil, current)
 end
 
 local function editNames(profile)
-    heading("JOGADORES")
-    write("Aethrys [" .. (profile.boss or "-") .. "]: ")
-    local boss = read()
-    write("Finalizador [" .. (profile.finisher or "-") .. "]: ")
-    local finisher = read()
-    boss = boss == "" and profile.boss or boss
-    finisher = finisher == "" and profile.finisher or finisher
-    if not validNick(boss) or not validNick(finisher) or boss:lower() == finisher:lower() then
-        print("Informe dois nicks validos e diferentes.")
-        pause()
-        return
-    end
-    profile.boss, profile.finisher = boss, finisher
-    saveProfile(profile)
-end
-
-local function editGroup(profile, title, group)
+    local selected = 1
     while true do
-        heading(title)
-        for index, field in ipairs(group) do
-            print(("%d. %s  %g"):format(index, field[2], profile[field[1]]))
-        end
-        print("0. Voltar")
-        write("> ")
-        local choice = tonumber(read())
-        if choice == 0 then return end
-        local field = group[choice]
-        if field then
-            write(("Novo valor (%g a %g): "):format(field[4], field[5]))
-            local input = read()
-            if input ~= "" then
-                local value = tonumber((input:gsub(",", ".")))
-                if validValue(value, field) then
-                    profile[field[1]] = math.floor(value * 100 + 0.5) / 100
-                    saveProfile(profile)
-                else
-                    print("Valor fora do intervalo.")
-                    pause()
-                end
+        local choice = selectRow("JOGADORES", {
+            {label = "Conta de Aethrys", value = profile.boss or "Definir"},
+            {label = "Finalizador", value = profile.finisher or "Definir"},
+        }, selected)
+        if not choice then return end
+        selected = choice
+        local field = choice == 1 and "boss" or "finisher"
+        local label = choice == 1 and "Conta de Aethrys" or "Finalizador"
+        local name = inputField("JOGADORES", label, "Nick do Minecraft. Ate 16 caracteres.", profile[field])
+        if name ~= "" then
+            if validNick(name) then
+                profile[field] = name
+                saveProfile(profile)
+            else
+                notice("NICK INVALIDO", "Use letras, numeros ou sublinhado.")
             end
         end
     end
 end
 
-local function menu(profile)
+local function editGroup(profile, title, group)
+    local selected = 1
     while true do
-        heading("PAINEL DE COMBATE")
-        print("Aethrys: " .. (profile.boss or "-"))
-        print("Finalizador: " .. (profile.finisher or "-"))
-        print("")
-        print("1. Jogadores")
-        print("2. Buffs fisicos")
-        print("3. Magia | Iron's Spells")
-        print("4. Selo do Fim")
-        print("5. Iniciar combate")
-        print("6. Remover buffs")
-        print("0. Sair")
-        write("> ")
-        local choice = read()
-        if choice == "0" then return end
-        if choice == "1" then
-            editNames(profile)
-        elseif choice == "2" then
-            editGroup(profile, "BUFFS FISICOS", physical)
-        elseif choice == "3" then
-            editGroup(profile, "MAGIA", magic)
-        elseif choice == "4" then
-            editGroup(profile, "SELO DO FIM", ritualFields)
-        elseif choice == "5" or choice == "6" then
-            local start = choice == "5"
-            heading(start and "COMBATE" or "REMOVER BUFFS")
-            local ok, reason = pcall(session, start and "iniciar" or "limpar",
-                profile.boss, profile.finisher, profile)
-            if not ok then print(tostring(reason)) end
-            pause()
+        local rows = {}
+        for index, field in ipairs(group) do
+            rows[index] = {label = field[2], value = ("%g"):format(profile[field[1]])}
+        end
+        local choice = selectRow(title, rows, selected)
+        if not choice then return end
+        selected = choice
+        local field = group[choice]
+        local value = inputField(title, field[2], ("Intervalo: %g a %g"):format(field[4], field[5]),
+            ("%g"):format(profile[field[1]]))
+        if value ~= "" then
+            local number = tonumber((value:gsub(",", ".")))
+            if validValue(number, field) then
+                profile[field[1]] = math.floor(number * 100 + 0.5) / 100
+                saveProfile(profile)
+            else
+                notice("VALOR INVALIDO", "Escolha um valor dentro do intervalo indicado.")
+            end
         end
     end
+end
+
+local function combatHUD(profile)
+    local last
+    return function(hp, maxHp, phase, trigger)
+        local w, h = term.getSize()
+        local state = table.concat({hp, maxHp, phase and 1 or 0, w, h}, "/")
+        if last == state then return end
+        last = state
+        frame(phase and "SELO DO FIM ABERTO" or "COMBATE ATIVO", "Q ENCERRAR COMBATE")
+        local size = width - 4
+        local bar = math.max(1, math.min(size, math.floor((hp / maxHp) * size + 0.5)))
+        paint(3, 6, ("VIDA   %.1f / %.1f coracoes"):format(hp / 200, maxHp / 200), C.pale, C.bg, size)
+        paint(3, 7, "", C.white, C.panel, size)
+        paint(3, 7, string.rep("=", bar), C.white, C.violet, bar)
+        paint(3, 9, "Aethrys: " .. profile.boss, C.white, C.bg, size)
+        paint(3, 10, "Finalizador: " .. profile.finisher, C.white, C.bg, size)
+        if phase then
+            paint(3, 12, trigger, C.white, C.wine, size)
+            paint(3, 13, ("Alcance de execucao: %g blocos"):format(profile.radius), C.pale, C.bg, size)
+        else
+            paint(3, 12, ("O selo abre a %g coracoes ou com o totem."):format(profile.threshold), C.dim, C.bg, size)
+        end
+    end
+end
+
+local function menu(profile)
+    local routes = {
+        {label = "Jogadores", detail = "Escolha a conta de Aethrys e quem pode finalizar a luta.",
+            action = function() editNames(profile) end},
+        {label = "Buffs fisicos", detail = "Vida, dano de ataque, armadura e resistencia a empurrao.",
+            action = function() editGroup(profile, "BUFFS FISICOS", physical) end},
+        {label = "Iron's Spells", detail = "Mana, poder magico e resistencias gerais, Ender e Eldritch.",
+            action = function() editGroup(profile, "IRON'S SPELLS", magic) end},
+        {label = "Selo do Fim", detail = "Vida necessaria para abrir o selo e alcance da execucao.",
+            action = function() editGroup(profile, "SELO DO FIM", ritualFields) end},
+        {label = "Iniciar combate", detail = "Aplica o perfil salvo e abre o painel de vida em combate.",
+            action = function()
+                frame("PREPARANDO COMBATE", "Q ENCERRAR COMBATE")
+                local ok, result = pcall(session, "iniciar", profile.boss, profile.finisher, profile, combatHUD(profile))
+                notice(ok and "COMBATE ENCERRADO" or "COMBATE INDISPONIVEL", result or "Buffs encerrados.")
+            end},
+        {label = "Remover buffs", detail = "Retira o selo e os modificadores da conta configurada.",
+            action = function()
+                local ok, result = pcall(session, "limpar", profile.boss, profile.finisher, profile, true)
+                notice(ok and "BUFFS REMOVIDOS" or "FALHA AO REMOVER", result)
+            end},
+    }
+    local function sidebar(x, size, selected)
+        local route = routes[selected]
+        for y = 6, math.min(16, height - 2) do paint(x, y, "", C.white, C.panel, size) end
+        paint(x + 1, 6, "PERFIL ATIVO", C.rose, C.panel, size - 2)
+        paint(x + 1, 8, "Aethrys", C.dim, C.panel, size - 2)
+        paint(x + 1, 9, profile.boss or "A definir", C.white, C.panel, size - 2)
+        paint(x + 1, 10, "Finalizador", C.dim, C.panel, size - 2)
+        paint(x + 1, 11, profile.finisher or "A definir", C.white, C.panel, size - 2)
+        paragraph(x + 1, 13, size - 2, route.detail, C.pale, C.panel, math.min(16, height - 2))
+    end
+    local selected = 1
+    while true do
+        local choice = selectRow("PAINEL DE COMBATE", routes, selected, sidebar)
+        if not choice then return end
+        selected = choice
+        routes[choice].action()
+    end
+end
+
+local function openMenu(profile)
+    local old = {}
+    local previousFg, previousBg = term.getTextColor(), term.getBackgroundColor()
+    if colour then
+        for slot, value in pairs(palette) do
+            old[slot] = {term.getPaletteColor(slot)}
+            term.setPaletteColor(slot, value)
+        end
+    end
+    local ok, reason = pcall(menu, profile)
+    for slot, rgb in pairs(old) do term.setPaletteColor(slot, table.unpack(rgb)) end
+    term.setTextColor(previousFg)
+    term.setBackgroundColor(previousBg)
+    term.clear()
+    term.setCursorPos(1, 1)
+    if not ok and tostring(reason) ~= "Terminated" then error(reason, 0) end
 end
 
 local mode, bossName, finisherName = ...
 local profile = loadProfile()
 if not mode then
-    menu(profile)
+    openMenu(profile)
 elseif mode == "iniciar" or mode == "limpar" then
     session(mode, bossName or profile.boss, finisherName or profile.finisher, profile)
 else
