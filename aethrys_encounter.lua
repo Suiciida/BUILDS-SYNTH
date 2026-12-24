@@ -1,5 +1,6 @@
 -- Encounter tools for Aetherys. Loaded by the Command Computer panel.
 local M = {}
+local effects = dofile("/aethrys_effects.lua")
 local name = "Aetherys, O Regente do fim"
 local chorus = "legendary_monsters:chorus_infection"
 
@@ -41,14 +42,14 @@ local function decodeEffect(entry)
     if type(entry) ~= "table" then return end
     local effect = id(entry.id)
     local level = integer(entry.level, 1, 256)
-    local seconds = integer(entry.seconds, 1, 3600)
-    if effect and level and seconds then return effect, level - 1, seconds end
+    if effect and level then return effect, level - 1 end
 end
 
 local function effectCommand(target, entry)
-    local effect, amp, seconds = decodeEffect(entry)
+    local effect, amp = decodeEffect(entry)
     if not effect then return end
-    return ("effect give %s %s %d %d %s"):format(target, effect, seconds, amp,
+    local duration = effects.isInstant(effect) and "1" or "infinite"
+    return ("effect give %s %s %s %d %s"):format(target, effect, duration, amp,
         entry.particles and "false" or "true")
 end
 
@@ -169,12 +170,9 @@ function M.runtime(profile, bossName)
         for index, entry in ipairs(profile.effects) do
             if now >= (nextEffects[index] or 0) then
                 local command = effectCommand(boss, entry)
-                if command then
-                    local ok = commands.exec(command)
-                    nextEffects[index] = now + (ok and math.max(0.5, entry.seconds / 2) or 5)
-                else
-                    nextEffects[index] = math.huge
-                end
+                if command then commands.exec(command) end
+                -- Reaplica se leite, totem ou outro efeito remover um buff continuo.
+                nextEffects[index] = command and not effects.isInstant(entry.id) and now + 5 or math.huge
             end
         end
         if meleeCreated and now >= nextMelee then
@@ -269,55 +267,78 @@ end
 
 local function effectEditor(profile, list, ui, onHit)
     local title = onHit and "EFEITOS AO ACERTAR" or "EFEITOS DO REGENTE"
-    local function upsert(entry)
-        for index, current in ipairs(list) do
-            if current.id == entry.id then list[index] = entry; ui.save(profile); return end
+    local selected = 1
+    local function applyAll(clear)
+        if #list == 0 then return "Selecione efeitos no catalogo primeiro." end
+        local target = player(profile.boss)
+        local changes = 0
+        for _, entry in ipairs(list) do
+            local effect = decodeEffect(entry)
+            if effect then
+                local command = clear and ("effect clear " .. target .. " " .. effect) or effectCommand(target, entry)
+                if commands.exec(command) then changes = changes + 1 end
+            end
         end
-        list[#list + 1] = entry
-        ui.save(profile)
+        return ("%d de %d efeitos alterados."):format(changes, #list)
     end
 
     while true do
-        local rows = {{label = "Adicionar efeito por ID"}}
-        if onHit then rows[2] = {label = "Adicionar Infeccao de Chorus"} end
-        local offset = #rows
-        for _, e in ipairs(list) do
-            rows[#rows + 1] = {label = e.id, value = e.level .. " / " .. e.seconds .. "s"}
+        local rows = {
+            {label = "Catalogo por mod", value = effects.total},
+            {label = "Buscar efeito"},
+        }
+        if onHit then
+            rows[3] = {label = "Infeccao de Chorus", value = "Atalho"}
+        else
+            rows[3] = {label = "Aplicar selecionados"}
+            rows[4] = {label = "Limpar selecionados"}
         end
-        local choice = ui.pick(title, rows, 1)
+        local offset = #rows
+        for _, entry in ipairs(list) do
+            rows[#rows + 1] = {label = effects.label(entry.id), value = "Nv " .. entry.level ..
+                (effects.isInstant(entry.id) and " / Inst." or " / INF")}
+        end
+        local choice = ui.pick(title, rows, selected)
         if not choice then return end
+        selected = choice
         if choice == 1 then
-            local effect = inputID(ui, title)
-            if effect then upsert({id = effect, level = 1, seconds = onHit and 6 or 10}) end
-        elseif onHit and choice == 2 then
-            upsert({id = chorus, level = 1, seconds = 8})
+            effects.browse(profile, list, ui)
+        elseif choice == 2 then
+            effects.search(profile, list, ui)
+        elseif onHit and choice == 3 then
+            if effects.add(list, chorus) then ui.save(profile) end
+        elseif not onHit and (choice == 3 or choice == 4) then
+            local clear = choice == 4
+            runAction(ui, clear and "EFEITOS RETIRADOS" or "EFEITOS APLICADOS",
+                function() return applyAll(clear) end)
         else
             local index = choice - offset
             local entry = list[index]
             local actions = {
                 {label = "Nivel", value = entry.level},
-                {label = "Duracao em segundos", value = entry.seconds},
                 {label = "Mostrar particulas", value = entry.particles and "Sim" or "Nao"},
-                {label = "Remover efeito"},
+                {label = "Retirar da selecao"},
             }
-            if not onHit then actions[5] = {label = "Aplicar agora"} end
-            local edit = ui.pick(entry.id, actions, 1)
+            if not onHit then
+                actions[4] = {label = "Aplicar agora"}
+                actions[5] = {label = "Limpar de Aetherys"}
+            end
+            local edit = ui.pick(effects.label(entry.id), actions, 1)
             if edit == 1 then
                 entry.level = inputNumber(ui, title, "Nivel", entry.level, 1, 256, true) or entry.level
                 ui.save(profile)
             elseif edit == 2 then
-                entry.seconds = inputNumber(ui, title, "Duracao", entry.seconds, 1, 3600, true) or entry.seconds
-                ui.save(profile)
-            elseif edit == 3 then
                 entry.particles = not entry.particles
                 ui.save(profile)
-            elseif edit == 4 then
+            elseif edit == 3 then
                 table.remove(list, index)
+                selected = math.min(selected, #rows - 1)
                 ui.save(profile)
-            elseif edit == 5 then
-                runAction(ui, "EFEITO APLICADO", function()
-                    checked(effectCommand(player(profile.boss), entry))
-                    return "Efeito enviado para " .. profile.boss .. "."
+            elseif edit == 4 or edit == 5 then
+                runAction(ui, edit == 4 and "EFEITO APLICADO" or "EFEITO RETIRADO", function()
+                    local target = player(profile.boss)
+                    checked(edit == 4 and effectCommand(target, entry) or ("effect clear " .. target .. " " .. entry.id))
+                    return effects.label(entry.id) .. " / " .. profile.boss
                 end)
             end
         end
