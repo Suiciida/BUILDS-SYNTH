@@ -14,21 +14,22 @@ if not commands then error("Use um Command Computer.", 0) end
 local profilePath = "/aethrys.cfg"
 local backupPath = profilePath .. ".bak"
 
--- Chave, rotulo, valor inicial, limite inferior, limite superior, atributo.
--- Vida e ataque sao bonus somados aos valores do jogador e do equipamento.
+-- Chave, rotulo, valor inicial, minimo, maximo opcional e atributo.
+-- Os atributos sao limitados pelo jogo. O painel aceita MAX ou um numero.
 local physical = {
-    {"health", "Vida extra (coracoes)", 30, 0, 200, "minecraft:generic.max_health"},
-    {"attack", "Dano de ataque extra", 7, 0, 100, "minecraft:generic.attack_damage"},
-    {"armor", "Armadura extra", 8, 0, 30, "minecraft:generic.armor"},
-    {"knockback", "Resist. a empurrao (%)", 55, 0, 100, "minecraft:generic.knockback_resistance"},
+    {"health", "Vida extra (coracoes)", 500, 0, nil, "minecraft:generic.max_health"},
+    {"attack", "Dano de ataque extra", 250, 0, nil, "minecraft:generic.attack_damage"},
+    {"armor", "Armadura extra", 40, 0, nil, "minecraft:generic.armor"},
+    {"knockback", "Resist. a empurrao (%)", 100, 0, nil, "minecraft:generic.knockback_resistance"},
 }
 local magic = {
-    {"mana", "Mana maxima extra", 200, 0, 2000, "irons_spellbooks:max_mana"},
-    {"power", "Poder magico (%)", 65, 0, 400, "irons_spellbooks:spell_power"},
-    {"resist", "Resist. magica (%)", 35, 0, 100, "irons_spellbooks:spell_resist"},
-    {"enderPower", "Poder Ender (%)", 25, 0, 400, "irons_spellbooks:ender_spell_power"},
-    {"enderResist", "Resist. Ender (%)", 20, 0, 100, "irons_spellbooks:ender_magic_resist"},
-    {"eldritchResist", "Resist. Eldritch (%)", 20, 0, 100, "irons_spellbooks:eldritch_magic_resist"},
+    {"mana", "Mana maxima extra", 1000000, 0, nil, "irons_spellbooks:max_mana"},
+    {"regen", "Regeneracao de mana (%)", 9900, 0, nil, "irons_spellbooks:mana_regen"},
+    {"power", "Poder magico (%)", 5000, 0, nil, "irons_spellbooks:spell_power"},
+    {"resist", "Resist. magica (%)", 300, 0, nil, "irons_spellbooks:spell_resist"},
+    {"enderPower", "Poder Ender (%)", 2500, 0, nil, "irons_spellbooks:ender_spell_power"},
+    {"enderResist", "Resist. Ender (%)", 300, 0, nil, "irons_spellbooks:ender_magic_resist"},
+    {"eldritchResist", "Resist. Eldritch (%)", 300, 0, nil, "irons_spellbooks:eldritch_magic_resist"},
 }
 local ritualFields = {
     {"threshold", "Abre com ate (coracoes)", 4, 0.5, 100},
@@ -40,7 +41,9 @@ local function validNick(name)
 end
 
 local function validValue(value, field)
-    return type(value) == "number" and value >= field[4] and value <= field[5]
+    if field[6] and value == "MAX" then return true end
+    return type(value) == "number" and value >= field[4] and value < math.huge
+        and (not field[5] or value <= field[5])
 end
 
 local function loadProfile()
@@ -57,6 +60,7 @@ local function loadProfile()
             if not validValue(data[field[1]], field) then data[field[1]] = field[3] end
         end
     end
+    if type(data.maxPower) ~= "boolean" then data.maxPower = true end
     return data
 end
 
@@ -78,10 +82,16 @@ local function attributes(profile)
     for _, group in ipairs({physical, magic}) do
         for _, field in ipairs(group) do
             local value = profile[field[1]]
-            if field[1] == "health" then
-                value = value * 2
-            elseif field[2]:sub(-3) == "(%)" then
-                value = value / 100
+            if profile.maxPower or value == "MAX" then
+                -- Um bonus finito acima das faixas do pack faz o jogo aplicar o proprio teto.
+                value = 1000000000
+            else
+                if field[1] == "health" then
+                    value = value * 2
+                elseif field[2]:sub(-3) == "(%)" then
+                    value = value / 100
+                end
+                value = math.min(value, 1000000000)
             end
             stats[#stats + 1] = {field[6], value}
         end
@@ -166,9 +176,6 @@ local function session(mode, bossName, finisherName, profile, hud)
         if run("execute if data entity " .. boss .. " " .. offhand) then
             error("Libere a mao secundaria de Aethrys antes de iniciar.", 0)
         end
-        for _, stat in ipairs(stats) do
-            requireCommand("attribute " .. boss .. " " .. stat[1] .. " get")
-        end
         for _, objective in ipairs({
             {totems, "minecraft.used:minecraft.totem_of_undying"},
             {ritual, "trigger"},
@@ -180,11 +187,11 @@ local function session(mode, bossName, finisherName, profile, hud)
         requireCommand("item replace entity " .. boss .. " weapon.offhand with " .. totem .. seal)
         equipped = true
         for _, stat in ipairs(stats) do
-            requireCommand(("attribute %s %s modifier add %s aethrys %s add"):format(
+            requireCommand(("attribute %s %s modifier add %s aethrys %.6f add"):format(
                 boss, stat[1], modifier, stat[2]))
             applied[#applied + 1] = stat
         end
-        requireCommand("effect give " .. boss .. " minecraft:instant_health 1 7 true")
+        requireCommand("effect give " .. boss .. " minecraft:instant_health 1 20 true")
         if not hud then
             print("Aethrys ativo. Q encerra a luta.")
             print("Execucao: " .. finisherName .. " | " .. trigger)
@@ -197,6 +204,7 @@ local function session(mode, bossName, finisherName, profile, hud)
         tell(boss, "Selo do Fim ativo. Mantenha o totem na mao secundaria.", "light_purple")
 
         local phase = false
+        local nextManaRefill = 0
         while not stopRequested and run("execute if entity " .. activeBoss) do
             local _, _, hp = run("data get entity " .. boss .. " Health 100")
             if type(hp) ~= "number" then error("Falha ao consultar a vida de Aethrys.", 0) end
@@ -214,8 +222,12 @@ local function session(mode, bossName, finisherName, profile, hud)
                     textutils.serializeJSON({text = "O Selo do Fim se abriu. Apenas " .. finisherName .. " pode concluir o ritual.", color = "light_purple"}))
                 tell(finisher, "Ate " .. profile.radius .. " blocos de Aethrys, use " .. trigger, "gold")
             end
+            if (profile.maxPower or profile.mana == "MAX") and os.clock() >= nextManaRefill then
+                run("effect give " .. boss .. " irons_spellbooks:instant_mana 1 19 true")
+                nextManaRefill = os.clock() + 1
+            end
             if hud then
-                maxHp = math.max(maxHp or (10 + profile.health) * 200, hp)
+                maxHp = math.max(maxHp or hp, hp)
                 hud(hp, maxHp, phase, trigger)
             end
             if phase then
@@ -405,21 +417,24 @@ local function editGroup(profile, title, group)
     while true do
         local rows = {}
         for index, field in ipairs(group) do
-            rows[index] = {label = field[2], value = ("%g"):format(profile[field[1]])}
+            rows[index] = {label = field[2], value = tostring(profile[field[1]])}
         end
-        local choice = selectRow(title, rows, selected)
+        local screenTitle = group ~= ritualFields and profile.maxPower and title .. " | PERFIL MANUAL" or title
+        local choice = selectRow(screenTitle, rows, selected)
         if not choice then return end
         selected = choice
         local field = group[choice]
-        local value = inputField(title, field[2], ("Intervalo: %g a %g"):format(field[4], field[5]),
-            ("%g"):format(profile[field[1]]))
+        local help = field[6] and "Use MAX para o teto do jogo, ou digite um bonus numerico."
+            or ("Intervalo: %g a %g"):format(field[4], field[5])
+        local value = inputField(screenTitle, field[2], help, tostring(profile[field[1]]))
         if value ~= "" then
-            local number = tonumber((value:gsub(",", ".")))
-            if validValue(number, field) then
-                profile[field[1]] = math.floor(number * 100 + 0.5) / 100
+            local entry = value:upper():match("^%s*(.-)%s*$")
+            local newValue = entry == "MAX" and "MAX" or tonumber((entry:gsub(",", ".")))
+            if validValue(newValue, field) then
+                profile[field[1]] = newValue
                 saveProfile(profile)
             else
-                notice("VALOR INVALIDO", "Escolha um valor dentro do intervalo indicado.")
+                notice("VALOR INVALIDO", help)
             end
         end
     end
@@ -465,6 +480,17 @@ local function menu(profile)
                 local ok, result = pcall(session, "iniciar", profile.boss, profile.finisher, profile, combatHUD(profile))
                 notice(ok and "COMBATE ENCERRADO" or "COMBATE INDISPONIVEL", result or "Buffs encerrados.")
             end},
+        {label = "Potencia", detail = "Alterne entre os tetos do jogo e os valores salvos no perfil manual.",
+            action = function()
+                local choice = selectRow("POTENCIA DOS BUFFS", {
+                    {label = "Maxima", value = profile.maxPower and "Ativa" or nil},
+                    {label = "Manual", value = not profile.maxPower and "Ativa" or nil},
+                }, profile.maxPower and 1 or 2)
+                if choice then
+                    profile.maxPower = choice == 1
+                    saveProfile(profile)
+                end
+            end},
         {label = "Remover buffs", detail = "Retira o selo e os modificadores da conta configurada.",
             action = function()
                 local ok, result = pcall(session, "limpar", profile.boss, profile.finisher, profile, true)
@@ -474,7 +500,7 @@ local function menu(profile)
     local function sidebar(x, size, selected)
         local route = routes[selected]
         for y = 6, math.min(16, height - 2) do paint(x, y, "", C.white, C.panel, size) end
-        paint(x + 1, 6, "PERFIL ATIVO", C.rose, C.panel, size - 2)
+        paint(x + 1, 6, profile.maxPower and "POTENCIA MAXIMA" or "PERFIL MANUAL", C.rose, C.panel, size - 2)
         paint(x + 1, 8, "Aethrys", C.dim, C.panel, size - 2)
         paint(x + 1, 9, profile.boss or "A definir", C.white, C.panel, size - 2)
         paint(x + 1, 10, "Finalizador", C.dim, C.panel, size - 2)
