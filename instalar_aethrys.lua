@@ -1,5 +1,5 @@
 -- Instalador de Aetherys para Command Computer e Wireless Pocket Computer.
-local ref = "30fad8ff5413e7703d25aef25fb54cfd5063c012"
+local ref = "469006e961027361bca15bfc6351ce933eae3d63"
 local sourceURL = "https://raw.githubusercontent.com/Suiciida/BUILDS-SYNTH/" .. ref .. "/"
 local package, launch
 if commands then
