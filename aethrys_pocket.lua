@@ -28,19 +28,28 @@ end
 local function config()
     heading("EMPARELHAMENTO")
     print("Pocket ID: " .. os.getComputerID())
-    write("ID do Command Computer: ")
-    local target = tonumber(read(nil, nil, nil, profile.server and tostring(profile.server)))
-    write("Codigo da ponte: ")
+    if profile.server then print("Command atual: " .. profile.server) end
+    print("")
+    print("ID do Command Computer")
+    write("> ")
+    local entry = read():match("^%s*(.-)%s*$")
+    local target = entry == "" and profile.server or (entry:match("^%d+$") and tonumber(entry))
+    if not target or target > 2147483647 then
+        return "ID invalido. Digite o numero inteiro, ex. 23."
+    end
+    print("")
+    print("Codigo da ponte")
+    write("> ")
     local code = read("*")
-    if not target or target < 0 or target > 2147483647 or target ~= math.floor(target)
-        or #code < 12 or #code > 80 or not code:match("^%S+$") then
-        return "ID ou codigo invalido."
+    if code == "" and target == profile.server then code = profile.code or "" end
+    if #code < 12 or #code > 80 or not code:match("^%S+$") then
+        return "Codigo invalido. Use de 12 a 80 caracteres, sem espacos."
     end
     profile = {server = target, code = code}
     local file = assert(fs.open(path, "w"))
     file.write(textutils.serialize(profile))
     file.close()
-    return "Pocket configurado."
+    return "Command ID salvo: " .. target, true
 end
 
 local sequence = 0
@@ -88,7 +97,12 @@ local function menu()
             elseif key == keys.down then selected = selected % #items + 1
             elseif key == keys.enter then
                 local item = items[selected]
-                message = item[2] and send(item[2]) or config()
+                if item[2] then
+                    message = send(item[2])
+                else
+                    local saved, ok = config()
+                    message = ok and (saved .. "\n" .. send("status")) or saved
+                end
             elseif key == keys.q or key == keys.escape then
                 return
             end
